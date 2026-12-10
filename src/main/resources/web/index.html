@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VaultGuard — Personal Password Manager</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-orb orb-1" aria-hidden="true"></div>
+  <div class="bg-orb orb-2" aria-hidden="true"></div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Theme Toggle Floating Button (Auth view) -->
+  <button id="auth-theme-toggle" class="icon-btn floating-theme-btn" title="Toggle Dark / Light Theme" aria-label="Toggle Theme">
+    <span class="theme-icon">◐</span>
+  </button>
+
+  <!-- ==================== AUTHENTICATION SHELL ==================== -->
+  <main id="auth-shell" class="auth-shell hidden">
+    <section class="auth-layout">
+      <!-- Left Showcase Panel -->
+      <aside class="auth-showcase">
+        <div class="brand-row">
+          <div class="brand-logo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+          </div>
+          <div>
+            <span class="brand-name">VaultGuard</span>
+            <span class="brand-tag">Personal Zero-Knowledge Vault</span>
+          </div>
+        </div>
+
+        <h1 class="showcase-title">Your credentials, encrypted at rest with AES-256-GCM.</h1>
+        <p class="showcase-copy">
+          A single-user local vault backed by PBKDF2-HMAC-SHA256 key derivation, per-record nonces,
+          and strict in-memory key zeroing on lock.
+        </p>
+
+        <div class="feature-list">
+          <div class="feature-item">
+            <span class="feature-dot"></span>
+            <div>
+              <strong>256-bit Vault Key</strong>
+              <p>Wrapped under your master password &amp; one-time recovery code.</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feature-dot"></span>
+            <div>
+              <strong>Brute-Force Lockout &amp; OTP</strong>
+              <p>Persistent 45s → 12h/24h lockout protection and optional 6-digit 2FA.</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feature-dot"></span>
+            <div>
+              <strong>Auto-Clear Clipboard</strong>
+              <p>Revealing passwords requires re-authentication and auto-clears after 20s.</p>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Right Auth Card -->
+      <section class="auth-card">
+        <!-- Sign Up View -->
+        <div id="view-signup" class="auth-view hidden">
+          <div class="auth-header">
+            <span class="pill pill-accent">First-Time Setup</span>
+            <h2>Create your Master Vault</h2>
+            <p class="muted">Single-user vault. Your master password is never stored.</p>
+          </div>
+
+          <form id="form-signup" class="stack-form">
+            <div class="field">
+              <label for="su-username">Username</label>
+              <input id="su-username" type="text" autocomplete="username" placeholder="e.g. karthick" required />
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="su-email">Email (for OTP)</label>
+                <input id="su-email" type="email" autocomplete="email" placeholder="you@example.com" />
+              </div>
+              <div class="field">
+                <label for="su-phone">Phone (optional)</label>
+                <input id="su-phone" type="tel" autocomplete="tel" placeholder="+1 555 0100" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="su-password">Master Password</label>
+              <div class="input-with-action">
+                <input id="su-password" type="password" autocomplete="new-password" placeholder="At least 12 characters" required />
+                <button type="button" class="toggle-vis" data-target="su-password" aria-label="Show password">Show</button>
+              </div>
+              <div class="strength-bar-wrap">
+                <div id="su-strength-bar" class="strength-bar"></div>
+              </div>
+              <div class="strength-meta">
+                <span id="su-strength-text" class="muted">Enter a strong master password</span>
+              </div>
+              <ul class="req-grid" id="su-reqs">
+                <li data-req="len">12+ characters</li>
+                <li data-req="upper">Uppercase letter</li>
+                <li data-req="lower">Lowercase letter</li>
+                <li data-req="digit">Number</li>
+                <li data-req="symbol">Special symbol</li>
+              </ul>
+            </div>
+
+            <div class="field">
+              <label for="su-confirm">Confirm Master Password</label>
+              <input id="su-confirm" type="password" autocomplete="new-password" placeholder="Re-enter master password" required />
+            </div>
+
+            <div id="su-error" class="alert alert-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-block">Create Vault &amp; Generate Recovery Code</button>
+          </form>
+        </div>
+
+        <!-- Login View -->
+        <div id="view-login" class="auth-view hidden">
+          <div class="auth-header">
+            <span class="pill pill-accent">Vault Locked</span>
+            <h2>Welcome back</h2>
+            <p class="muted">Enter your master password to decrypt your vault.</p>
+          </div>
+
+          <div id="login-lockout-banner" class="alert alert-warning hidden">
+            <strong>Account temporarily locked.</strong>
+            <span id="login-lockout-timer">Try again in 45s</span>
+          </div>
+
+          <form id="form-login" class="stack-form">
+            <div class="field">
+              <label for="li-username">Username</label>
+              <input id="li-username" type="text" autocomplete="username" placeholder="Enter your username" required />
+            </div>
+
+            <div class="field">
+              <label for="li-password">Master Password</label>
+              <div class="input-with-action">
+                <input id="li-password" type="password" autocomplete="current-password" placeholder="Enter master password" required />
+                <button type="button" class="toggle-vis" data-target="li-password" aria-label="Show password">Show</button>
+              </div>
+            </div>
+
+            <div id="li-error" class="alert alert-error hidden"></div>
+            <button id="li-submit" type="submit" class="btn btn-primary btn-block">Unlock Vault</button>
+          </form>
+
+          <div class="auth-footer-links">
+            <button id="btn-goto-recover" type="button" class="link-btn">Forgot master password?</button>
+          </div>
+        </div>
+
+        <!-- OTP View -->
+        <div id="view-otp" class="auth-view hidden">
+          <div class="auth-header">
+            <span class="pill pill-accent">Two-Factor Auth</span>
+            <h2>Verify One-Time Code</h2>
+            <p class="muted">Enter the 6-digit code issued to your console (dev mode).</p>
+          </div>
+
+          <form id="form-otp" class="stack-form">
+            <div class="field">
+              <label for="otp-code">6-Digit Code</label>
+              <input id="otp-code" type="text" inputmode="numeric" maxlength="6" class="otp-input" placeholder="000000" required />
+            </div>
+
+            <div id="otp-error" class="alert alert-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-block">Verify &amp; Unlock</button>
+          </form>
+
+          <div class="auth-footer-links">
+            <button id="btn-resend-otp" type="button" class="link-btn">Resend code</button>
+            <button id="btn-otp-back" type="button" class="link-btn">Back to login</button>
+          </div>
+        </div>
+
+        <!-- Recovery / Wipe View -->
+        <div id="view-recover" class="auth-view hidden">
+          <div class="auth-header">
+            <span class="pill pill-warn">Account Recovery</span>
+            <h2>Reset Master Password</h2>
+            <p class="muted">Use your one-time recovery code to re-wrap your vault key without losing data.</p>
+          </div>
+
+          <form id="form-recover" class="stack-form">
+            <div class="field">
+              <label for="rec-username">Username</label>
+              <input id="rec-username" type="text" required />
+            </div>
+            <div class="field">
+              <label for="rec-code">Recovery Code</label>
+              <input id="rec-code" type="text" class="mono" placeholder="XXXX-XXXX-XXXX-..." required />
+            </div>
+            <div class="field">
+              <label for="rec-new">New Master Password</label>
+              <input id="rec-new" type="password" placeholder="At least 12 characters" required />
+            </div>
+            <div class="field">
+              <label for="rec-confirm">Confirm New Master Password</label>
+              <input id="rec-confirm" type="password" required />
+            </div>
+
+            <div id="rec-error" class="alert alert-error hidden"></div>
+            <button type="submit" class="btn btn-primary btn-block">Reset Master Password</button>
+          </form>
+
+          <div class="divider"><span>or</span></div>
+
+          <div class="danger-zone">
+            <p class="muted">Lost your recovery code? You can permanently wipe the vault and start fresh.</p>
+            <button id="btn-open-wipe" type="button" class="btn btn-danger btn-block">Wipe Vault Permanently</button>
+          </div>
+
+          <div class="auth-footer-links">
+            <button id="btn-recover-back" type="button" class="link-btn">Back to login</button>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <!-- ==================== DASHBOARD SHELL ==================== -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <div class="brand-logo small">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+          </div>
+          <div>
+            <span class="brand-name">VaultGuard</span>
+            <span class="vault-status-badge"><span class="dot-live"></span> Unlocked</span>
+          </div>
+        </div>
+
+        <nav class="side-nav" aria-label="Primary">
+          <button class="nav-item active" data-tab="vault">
+            <span class="nav-icon">🔐</span>
+            <span>All Credentials</span>
+            <span id="nav-count" class="nav-badge">0</span>
+          </button>
+          <button class="nav-item" data-tab="generator">
+            <span class="nav-icon">⚡</span>
+            <span>Password Generator</span>
+          </button>
+          <button class="nav-item" data-tab="settings">
+            <span class="nav-icon">⚙️</span>
+            <span>Security Settings</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-bottom">
+        <div class="user-card">
+          <div id="user-avatar" class="avatar">U</div>
+          <div class="user-meta">
+            <strong id="user-display">User</strong>
+            <span class="muted">AES-256-GCM Active</span>
+          </div>
+        </div>
+
+        <div class="sidebar-actions">
+          <button id="app-theme-toggle" class="btn btn-ghost btn-sm" title="Toggle Theme">◐ Theme</button>
+          <button id="btn-lock-vault" class="btn btn-danger-outline btn-sm">Lock Vault</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <section class="main-area">
+      <!-- TAB: VAULT -->
+      <div id="tab-vault" class="tab-panel active">
+        <header class="page-header">
+          <div>
+            <h1>Password Vault</h1>
+            <p class="muted">All credentials are encrypted per-record with AES-256-GCM.</p>
+          </div>
+          <button id="btn-add-credential" class="btn btn-primary">+ Add Credential</button>
+        </header>
+
+        <!-- Stats Row -->
+        <div class="stats-grid">
+          <div class="stat-card">
+            <span class="stat-label">Stored Logins</span>
+            <strong id="stat-total" class="stat-value">0</strong>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Categories</span>
+            <strong id="stat-categories" class="stat-value">0</strong>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Auto-Lock Timer</span>
+            <strong id="stat-autolock" class="stat-value">5 min</strong>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Two-Factor Auth</span>
+            <strong id="stat-otp" class="stat-value">Off</strong>
+          </div>
+        </div>
+
+        <!-- Toolbar -->
+        <div class="toolbar">
+          <div class="search-box">
+            <span class="search-icon">⌕</span>
+            <input id="search-input" type="search" placeholder="Search by website, username, URL, or notes..." />
+          </div>
+          <div id="category-pills" class="category-pills">
+            <button class="cat-pill active" data-category="All">All</button>
+          </div>
+        </div>
+
+        <!-- Credentials Grid -->
+        <div id="credentials-grid" class="credentials-grid"></div>
+
+        <div id="empty-state" class="empty-state hidden">
+          <div class="empty-icon">🛡️</div>
+          <h3>No credentials found</h3>
+          <p class="muted">Add your first website login or adjust your search filters.</p>
+          <button id="btn-empty-add" class="btn btn-primary">+ Add Credential</button>
+        </div>
+      </div>
+
+      <!-- TAB: PASSWORD GENERATOR -->
+      <div id="tab-generator" class="tab-panel hidden">
+        <header class="page-header">
+          <div>
+            <h1>Password Generator</h1>
+            <p class="muted">Cryptographically random passwords generated with Java SecureRandom.</p>
+          </div>
+        </header>
+
+        <div class="panel-card generator-card">
+          <div class="gen-output-box">
+            <code id="gen-output" class="gen-output mono">Click Generate</code>
+            <div class="gen-output-actions">
+              <button id="btn-gen-copy" class="btn btn-secondary">Copy</button>
+              <button id="btn-gen-refresh" class="btn btn-primary">Regenerate</button>
+            </div>
+          </div>
+
+          <div class="strength-bar-wrap">
+            <div id="gen-strength-bar" class="strength-bar"></div>
+          </div>
+          <div class="gen-meta">
+            <span id="gen-strength-label" class="muted">Entropy &amp; Strength</span>
+          </div>
+
+          <div class="gen-controls">
+            <div class="field">
+              <label for="gen-length">Length: <strong id="gen-length-val">20</strong> characters</label>
+              <input id="gen-length" type="range" min="12" max="48" value="20" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB: SECURITY SETTINGS -->
+      <div id="tab-settings" class="tab-panel hidden">
+        <header class="page-header">
+          <div>
+            <h1>Security Settings</h1>
+            <p class="muted">Configure vault auto-lock, brute-force lockout, 2FA, and master password.</p>
+          </div>
+        </header>
+
+        <div class="settings-grid">
+          <form id="form-settings" class="panel-card stack-form">
+            <h3>Vault Protection</h3>
+
+            <label class="switch-row">
+              <div>
+                <strong>Require 6-digit OTP on Login</strong>
+                <p class="muted">Adds a second factor after master password verification (dev console delivery).</p>
+              </div>
+              <input id="set-otp" type="checkbox" class="toggle-switch" />
+            </label>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="set-autolock">Auto-Lock Inactivity (minutes)</label>
+                <input id="set-autolock" type="number" min="1" max="120" value="5" />
+              </div>
+              <div class="field">
+                <label for="set-lockout">Extended Lockout Duration</label>
+                <select id="set-lockout">
+                  <option value="12">12 hours</option>
+                  <option value="24">24 hours</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="set-otp-expiry">OTP Expiry (minutes)</label>
+              <input id="set-otp-expiry" type="number" min="1" max="30" value="5" />
+            </div>
+
+            <button type="submit" class="btn btn-primary">Save Security Settings</button>
+          </form>
+
+          <form id="form-change-pw" class="panel-card stack-form">
+            <h3>Change Master Password</h3>
+            <p class="muted">Re-wraps your 256-bit vault key without altering stored credentials.</p>
+
+            <div class="field">
+              <label for="cp-current">Current Master Password</label>
+              <input id="cp-current" type="password" required />
+            </div>
+            <div class="field">
+              <label for="cp-new">New Master Password</label>
+              <input id="cp-new" type="password" placeholder="At least 12 characters" required />
+            </div>
+            <div class="field">
+              <label for="cp-confirm">Confirm New Master Password</label>
+              <input id="cp-confirm" type="password" required />
+            </div>
+
+            <div id="cp-error" class="alert alert-error hidden"></div>
+            <button type="submit" class="btn btn-secondary">Update Master Password</button>
+          </form>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ==================== MODALS ==================== -->
+
+  <!-- Recovery Code Modal (One-Time Display after Sign Up) -->
+  <div id="modal-recovery" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <span class="pill pill-warn">Save This Now — Shown Only Once</span>
+      <h2>Your One-Time Recovery Code</h2>
+      <p class="muted">
+        If you ever forget your master password, this code is the <strong>only</strong> way to recover your vault.
+      </p>
+      <div class="recovery-box">
+        <code id="recovery-code-display" class="mono"></code>
+        <button id="btn-copy-recovery" class="btn btn-secondary btn-sm">Copy</button>
+      </div>
+      <label class="checkbox-row">
+        <input id="chk-recovery-saved" type="checkbox" />
+        <span>I have safely stored my recovery code offline.</span>
+      </label>
+      <button id="btn-recovery-done" class="btn btn-primary btn-block" disabled>Continue to Login</button>
+    </div>
+  </div>
+
+  <!-- Add / Edit Credential Modal -->
+  <div id="modal-credential" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="cred-modal-title">Add Credential</h2>
+        <button class="icon-btn modal-close" data-close="modal-credential" aria-label="Close">✕</button>
+      </div>
+      <form id="form-credential" class="stack-form">
+        <input id="cred-id" type="hidden" />
+        <div class="field-row">
+          <div class="field">
+            <label for="cred-name">Website / App Name *</label>
+            <input id="cred-name" type="text" placeholder="e.g. GitHub" required />
+          </div>
+          <div class="field">
+            <label for="cred-category">Category</label>
+            <input id="cred-category" type="text" list="category-suggestions" placeholder="e.g. Work, Finance" />
+            <datalist id="category-suggestions">
+              <option value="General"></option>
+              <option value="Work"></option>
+              <option value="Finance"></option>
+              <option value="Social"></option>
+              <option value="Developer"></option>
+              <option value="Shopping"></option>
+            </datalist>
+          </div>
+        </div>
+        <div class="field">
+          <label for="cred-url">Website URL</label>
+          <input id="cred-url" type="url" placeholder="https://github.com" />
+        </div>
+        <div class="field">
+          <label for="cred-username">Account Username / Email</label>
+          <input id="cred-username" type="text" placeholder="name@example.com" />
+        </div>
+        <div class="field">
+          <label for="cred-password">Password <span id="cred-pw-hint" class="muted"></span></label>
+          <div class="input-with-action">
+            <input id="cred-password" type="password" placeholder="Enter or generate password" />
+            <button type="button" class="toggle-vis" data-target="cred-password">Show</button>
+            <button type="button" id="btn-cred-gen" class="btn-inline">Generate</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="cred-notes">Notes</label>
+          <textarea id="cred-notes" rows="3" placeholder="Optional recovery notes or security hints..."></textarea>
+        </div>
+        <div id="cred-error" class="alert alert-error hidden"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost modal-close" data-close="modal-credential">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Credential</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Reveal / View Credential Modal -->
+  <div id="modal-reveal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="rev-title">Credential Details</h2>
+        <button class="icon-btn modal-close" data-close="modal-reveal" aria-label="Close">✕</button>
+      </div>
+      <div class="detail-list">
+        <div class="detail-row"><span>URL</span><a id="rev-url" href="#" target="_blank" rel="noopener noreferrer">—</a></div>
+        <div class="detail-row"><span>Username</span><strong id="rev-username">—</strong></div>
+        <div class="detail-row"><span>Category</span><span id="rev-category" class="pill">—</span></div>
+        <div class="detail-row"><span>Notes</span><p id="rev-notes" class="muted">—</p></div>
+      </div>
+
+      <div id="rev-unlock-box" class="stack-form">
+        <div class="field">
+          <label for="rev-master">Re-enter Master Password to Reveal</label>
+          <input id="rev-master" type="password" placeholder="Master password required" />
+        </div>
+        <div id="rev-error" class="alert alert-error hidden"></div>
+        <button id="btn-rev-unlock" type="button" class="btn btn-primary btn-block">Decrypt &amp; Reveal Password</button>
+      </div>
+
+      <div id="rev-secret-box" class="secret-box hidden">
+        <span class="muted">Decrypted Password</span>
+        <div class="recovery-box">
+          <code id="rev-password-text" class="mono"></code>
+          <button id="btn-rev-copy" class="btn btn-primary btn-sm">Copy (20s clear)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Wipe Confirmation Modal -->
+  <div id="modal-wipe" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <span class="pill pill-danger">Irreversible Action</span>
+      <h2>Wipe Entire Vault?</h2>
+      <p class="muted">This will permanently delete your account and all encrypted credentials. Type <strong>WIPE</strong> below to confirm.</p>
+      <div class="field">
+        <input id="wipe-confirm-input" type="text" placeholder="Type WIPE" />
+      </div>
+      <div id="wipe-error" class="alert alert-error hidden"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost modal-close" data-close="modal-wipe">Cancel</button>
+        <button id="btn-confirm-wipe" type="button" class="btn btn-danger">Wipe Everything</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
