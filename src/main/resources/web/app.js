@@ -12,17 +12,351 @@
     activeRevealItem: null,
     lockoutTimerId: null,
     inactivityTimerId: null,
-    clipboardClearTimerId: null
+    clipboardClearTimerId: null,
+    useLocalVault: false,
+    localVaultKey: null
   };
 
   const $ = (id) => document.getElementById(id);
 
+  // -------------------- Browser Web Crypto Vault (Static/Vercel Fallback) --------------------
+  const LOCAL_KEY = 'vaultguard_static_vault_v1';
+
+  const b64 = {
+    enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))),
+    dec: (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0))
+  };
+
+  async function deriveAesKey(secret, saltBytes, iterations = 150000) {
+    const baseKey = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(secret),
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: saltBytes, iterations, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  }
+
+  async function sha256B64(text) {
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return b64.enc(hash);
+  }
+
+  async function aesEncrypt(key, plaintext) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      key,
+      new TextEncoder().encode(plaintext)
+    );
+    return { iv: b64.enc(iv), ct: b64.enc(ct) };
+  }
+
+  async function aesDecrypt(key, payload) {
+    const pt = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: b64.dec(payload.iv) },
+      key,
+      b64.dec(payload.ct)
+    );
+    return new TextDecoder().decode(pt);
+  }
+
+  function loadLocalDb() {
+    try {
+      return JSON.parse(localStorage.getItem(LOCAL_KEY) || 'null');
+    } catch {
+      return null;
+    }
+  }
+
+  function saveLocalDb(db) {
+    localStorage.setItem(LOCAL_KEY, JSON.stringify(db));
+  }
+
+  function generateStrongPassword(length = 18) {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%^&*';
+    const rnd = crypto.getRandomValues(new Uint32Array(length));
+    let out = '';
+    for (let i = 0; i < length; i++) out += chars[rnd[i] % chars.length];
+    return out;
+  }
+
+  function makeLocalError(status, message, extra = {}) {
+    const err = new Error(message);
+    err.status = status;
+    err.data = { error: message, ...extra };
+    return err;
+  }
+
+  async function localApi(url, options = {}) {
+    const method = (options.method || 'GET').toUpperCase();
+    const body = options.body ? JSON.parse(options.body) : {};
+    const [path, rawQuery] = url.split('?');
+    const db = loadLocalDb();
+
+    if (path === '/api/status' && method === 'GET') {
+      const unlocked = Boolean(state.localVaultKey && db);
+      return {
+        hasAccount: Boolean(db && db.user),
+        unlocked,
+        userId: unlocked ? 1 : undefined,
+        username: unlocked ? db.user.username : undefined,
+        autoLockMinutes: db?.settings?.autoLockMinutes ?? 5,
+        otpEnabled: Boolean(db?.settings?.otpEnabled),
+        lockoutLongHours: db?.settings?.lockoutLongHours ?? 12
+      };
+    }
+
+    if (path === '/api/generate-password' && method === 'GET') {
+      const params = new URLSearchParams(rawQuery || '');
+      const len = Math.max(8, Math.min(64, Number(params.get('length') || 18)));
+      return { password: generateStrongPassword(len) };
+    }
+
+    if (path === '/api/signup' && method === 'POST') {
+      if (db && db.user) throw makeLocalError(400, 'An account already exists for this browser vault.');
+      const pw = body.masterPassword || '';
+      if (pw.length < 12 || !/[A-Z]/.test(pw) || !/[a-z]/.test(pw) || !/[0-9]/.test(pw) || !/[^A-Za-z0-9]/.test(pw)) {
+        throw makeLocalError(400, 'Master password must be 12+ chars with upper, lower, number, and symbol.');
+      }
+      if (pw !== body.confirmPassword) throw makeLocalError(400, 'Passwords do not match.');
+      if (!body.username || !body.username.trim()) throw makeLocalError(400, 'Username is required.');
+
+      const rawVaultKey = b64.enc(crypto.getRandomValues(new Uint8Array(32)));
+      const masterSalt = crypto.getRandomValues(new Uint8Array(16));
+      const masterKek = await deriveAesKey(pw, masterSalt);
+      const wrappedVaultKey = await aesEncrypt(masterKek, rawVaultKey);
+
+      const recoveryCode = [1, 2, 3, 4].map(() => generateStrongPassword(4).toUpperCase()).join('-');
+      const recSalt = crypto.getRandomValues(new Uint8Array(16));
+      const recKek = await deriveAesKey(recoveryCode, recSalt);
+      const recoveryWrappedKey = await aesEncrypt(recKek, rawVaultKey);
+
+      const pwHash = await sha256B64(b64.enc(masterSalt) + ':' + pw);
+      saveLocalDb({
+        user: {
+          username: body.username.trim(),
+          email: body.email || '',
+          phone: body.phone || '',
+          salt: b64.enc(masterSalt),
+          pwHash,
+          wrappedVaultKey,
+          recSalt: b64.enc(recSalt),
+          recoveryWrappedKey
+        },
+        settings: { otpEnabled: false, autoLockMinutes: 5, lockoutLongHours: 12, otpExpiryMinutes: 5 },
+        security: { failedAttempts: 0, lockUntil: 0 },
+        credentials: [],
+        nextId: 1
+      });
+      return { recoveryCode };
+    }
+
+    if (path === '/api/login' && method === 'POST') {
+      if (!db || !db.user) throw makeLocalError(401, 'Invalid username or password.');
+      const now = Date.now();
+      if (db.security.lockUntil && db.security.lockUntil > now) {
+        const secs = Math.ceil((db.security.lockUntil - now) / 1000);
+        throw makeLocalError(423, 'Account temporarily locked.', { lockedSeconds: secs });
+      }
+      const pwHash = await sha256B64(db.user.salt + ':' + (body.masterPassword || ''));
+      if (body.username?.trim() !== db.user.username || pwHash !== db.user.pwHash) {
+        db.security.failedAttempts = (db.security.failedAttempts || 0) + 1;
+        if (db.security.failedAttempts >= 3) {
+          db.security.lockUntil = now + 45000;
+          db.security.failedAttempts = 0;
+          saveLocalDb(db);
+          throw makeLocalError(423, 'Too many failed attempts. Locked for 45 seconds.', { lockedSeconds: 45 });
+        }
+        saveLocalDb(db);
+        throw makeLocalError(401, 'Invalid username or password.');
+      }
+      const masterKek = await deriveAesKey(body.masterPassword, b64.dec(db.user.salt));
+      const rawVaultKey = await aesDecrypt(masterKek, db.user.wrappedVaultKey);
+      state.localVaultKey = await crypto.subtle.importKey(
+        'raw',
+        b64.dec(rawVaultKey),
+        { name: 'AES-GCM' },
+        false,
+        ['encrypt', 'decrypt']
+      );
+      db.security.failedAttempts = 0;
+      db.security.lockUntil = 0;
+      saveLocalDb(db);
+      return { status: 'SUCCESS', userId: 1, username: db.user.username };
+    }
+
+    if (path === '/api/logout' && method === 'POST') {
+      state.localVaultKey = null;
+      return { ok: true };
+    }
+
+    if (path === '/api/recover' && method === 'POST') {
+      if (!db || !db.user || body.username?.trim() !== db.user.username) {
+        throw makeLocalError(400, 'Invalid recovery code.');
+      }
+      const pw = body.newMasterPassword || '';
+      if (pw.length < 12 || pw !== body.confirmPassword) {
+        throw makeLocalError(400, 'New password must be 12+ characters and match confirmation.');
+      }
+      try {
+        const recKek = await deriveAesKey((body.recoveryCode || '').trim(), b64.dec(db.user.recSalt));
+        const rawVaultKey = await aesDecrypt(recKek, db.user.recoveryWrappedKey);
+        const newSalt = crypto.getRandomValues(new Uint8Array(16));
+        const newKek = await deriveAesKey(pw, newSalt);
+        db.user.salt = b64.enc(newSalt);
+        db.user.pwHash = await sha256B64(db.user.salt + ':' + pw);
+        db.user.wrappedVaultKey = await aesEncrypt(newKek, rawVaultKey);
+        db.security = { failedAttempts: 0, lockUntil: 0 };
+        saveLocalDb(db);
+        return { message: 'Master password updated. You can now log in.' };
+      } catch {
+        throw makeLocalError(400, 'Invalid recovery code.');
+      }
+    }
+
+    if (path === '/api/wipe' && method === 'POST') {
+      if (body.confirmText !== 'WIPE') throw makeLocalError(400, 'Type WIPE to confirm vault deletion.');
+      localStorage.removeItem(LOCAL_KEY);
+      state.localVaultKey = null;
+      return { ok: true };
+    }
+
+    if (!state.localVaultKey || !db) throw makeLocalError(401, 'Vault is locked. Please log in.');
+
+    if (path === '/api/credentials' && method === 'GET') {
+      const params = new URLSearchParams(rawQuery || '');
+      const q = (params.get('q') || '').trim().toLowerCase();
+      const cat = params.get('category') || '';
+      const all = db.credentials || [];
+      const categories = [...new Set(all.map((c) => c.category || 'General'))].sort();
+      const filtered = all.filter((c) => {
+        const matchQ = !q || [c.websiteName, c.websiteUrl, c.accountUsername, c.notes]
+          .some((f) => (f || '').toLowerCase().includes(q));
+        const matchCat = !cat || cat === 'All' || (c.category || 'General') === cat;
+        return matchQ && matchCat;
+      });
+      return {
+        items: filtered.map(({ encryptedPassword, ...rest }) => rest),
+        categories,
+        totalCount: all.length
+      };
+    }
+
+    if (path === '/api/credentials' && method === 'POST') {
+      if (!body.websiteName?.trim() || !body.password) throw makeLocalError(400, 'Website name and password are required.');
+      const encryptedPassword = await aesEncrypt(state.localVaultKey, body.password);
+      const item = {
+        id: db.nextId++,
+        websiteName: body.websiteName.trim(),
+        websiteUrl: (body.websiteUrl || '').trim(),
+        accountUsername: (body.accountUsername || '').trim(),
+        category: (body.category || 'General').trim() || 'General',
+        notes: (body.notes || '').trim(),
+        updatedAt: new Date().toISOString(),
+        encryptedPassword
+      };
+      db.credentials.push(item);
+      saveLocalDb(db);
+      const { encryptedPassword: _, ...dto } = item;
+      return dto;
+    }
+
+    const revealMatch = path.match(/^\/api\/credentials\/(\d+)\/reveal$/);
+    if (revealMatch && method === 'POST') {
+      const id = Number(revealMatch[1]);
+      const pwHash = await sha256B64(db.user.salt + ':' + (body.masterPassword || ''));
+      if (pwHash !== db.user.pwHash) throw makeLocalError(401, 'Incorrect master password.');
+      const item = db.credentials.find((c) => c.id === id);
+      if (!item) throw makeLocalError(404, 'Credential not found.');
+      return { password: await aesDecrypt(state.localVaultKey, item.encryptedPassword) };
+    }
+
+    const idMatch = path.match(/^\/api\/credentials\/(\d+)$/);
+    if (idMatch && method === 'PUT') {
+      const id = Number(idMatch[1]);
+      const item = db.credentials.find((c) => c.id === id);
+      if (!item) throw makeLocalError(404, 'Credential not found.');
+      item.websiteName = (body.websiteName || item.websiteName).trim();
+      item.websiteUrl = (body.websiteUrl || '').trim();
+      item.accountUsername = (body.accountUsername || '').trim();
+      item.category = (body.category || 'General').trim() || 'General';
+      item.notes = (body.notes || '').trim();
+      item.updatedAt = new Date().toISOString();
+      if (body.password) item.encryptedPassword = await aesEncrypt(state.localVaultKey, body.password);
+      saveLocalDb(db);
+      const { encryptedPassword: _, ...dto } = item;
+      return dto;
+    }
+
+    if (idMatch && method === 'DELETE') {
+      const id = Number(idMatch[1]);
+      db.credentials = db.credentials.filter((c) => c.id !== id);
+      saveLocalDb(db);
+      return { ok: true };
+    }
+
+    if (path === '/api/settings' && method === 'GET') {
+      return db.settings;
+    }
+
+    if (path === '/api/settings' && method === 'PUT') {
+      db.settings = {
+        otpEnabled: Boolean(body.otpEnabled),
+        autoLockMinutes: Math.max(1, Number(body.autoLockMinutes) || 5),
+        lockoutLongHours: Number(body.lockoutLongHours) === 24 ? 24 : 12,
+        otpExpiryMinutes: Math.max(1, Number(body.otpExpiryMinutes) || 5)
+      };
+      saveLocalDb(db);
+      return { ok: true };
+    }
+
+    if (path === '/api/change-password' && method === 'POST') {
+      const curHash = await sha256B64(db.user.salt + ':' + (body.currentPassword || ''));
+      if (curHash !== db.user.pwHash) throw makeLocalError(401, 'Invalid current password.');
+      const next = body.newPassword || '';
+      if (next.length < 12 || next !== body.confirmPassword) {
+        throw makeLocalError(400, 'New password must be 12+ characters and match confirmation.');
+      }
+      const oldKek = await deriveAesKey(body.currentPassword, b64.dec(db.user.salt));
+      const rawVaultKey = await aesDecrypt(oldKek, db.user.wrappedVaultKey);
+      const newSalt = crypto.getRandomValues(new Uint8Array(16));
+      const newKek = await deriveAesKey(next, newSalt);
+      db.user.salt = b64.enc(newSalt);
+      db.user.pwHash = await sha256B64(db.user.salt + ':' + next);
+      db.user.wrappedVaultKey = await aesEncrypt(newKek, rawVaultKey);
+      saveLocalDb(db);
+      return { message: 'Master password updated successfully.' };
+    }
+
+    throw makeLocalError(404, 'Endpoint not found.');
+  }
+
   // -------------------- API Helper --------------------
   async function api(url, options = {}) {
+    if (state.useLocalVault) {
+      return localApi(url, options);
+    }
     const res = await fetch(url, {
       headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
       ...options
     });
+    const contentType = res.headers.get('content-type') || '';
+    if (res.status === 404 && url === '/api/status') {
+      state.useLocalVault = true;
+      return localApi(url, options);
+    }
+    if (!contentType.includes('application/json') && url === '/api/status') {
+      state.useLocalVault = true;
+      return localApi(url, options);
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       const err = new Error(data.error || `Request failed (${res.status})`);
