@@ -619,6 +619,8 @@
     $('btn-otp-back').addEventListener('click', () => showAuthView('view-login'));
     $('btn-goto-recover').addEventListener('click', () => showAuthView('view-recover'));
     $('btn-recover-back').addEventListener('click', () => showAuthView('view-login'));
+    $('btn-goto-signup').addEventListener('click', () => showAuthView('view-signup'));
+    $('btn-goto-login').addEventListener('click', () => showAuthView('view-login'));
 
     $('form-recover').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -940,6 +942,25 @@
       } catch (err) {
         showError('cp-error', err.message);
       }
+    });
+
+    $('btn-export-vault').addEventListener('click', () => {
+      if (!state.useLocalVault) {
+        toast('Your local Java vault is stored in password_manager.db in your project folder.', 'info');
+        return;
+      }
+      const db = loadLocalDb();
+      if (!db) {
+        toast('No browser vault data found to export.', 'error');
+        return;
+      }
+      const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `vaultguard-${db.user?.username || 'backup'}.json`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast('Encrypted vault exported! Import it on any device to sign in.', 'success');
     });
   }
 

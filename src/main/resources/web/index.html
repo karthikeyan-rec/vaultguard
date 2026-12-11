@@ -123,6 +123,10 @@
             <div id="su-error" class="alert alert-error hidden"></div>
             <button type="submit" class="btn btn-primary btn-block">Create Vault &amp; Generate Recovery Code</button>
           </form>
+
+          <div class="auth-footer-links">
+            <button id="btn-goto-login" type="button" class="link-btn">Already have an account? Sign in</button>
+          </div>
         </div>
 
         <!-- Login View -->
@@ -157,6 +161,7 @@
           </form>
 
           <div class="auth-footer-links">
+            <button id="btn-goto-signup" type="button" class="link-btn">Create an account</button>
             <button id="btn-goto-recover" type="button" class="link-btn">Forgot master password?</button>
           </div>
         </div>
@@ -431,6 +436,10 @@
 
             <div id="cp-error" class="alert alert-error hidden"></div>
             <button type="submit" class="btn btn-secondary">Update Master Password</button>
+
+            <div class="divider"><span>Cross-Device Backup</span></div>
+            <p class="muted">Export your encrypted vault file to sign in with your username &amp; master password on another device.</p>
+            <button id="btn-export-vault" type="button" class="btn btn-secondary">Export Encrypted Vault (.json)</button>
           </form>
         </div>
       </div>
